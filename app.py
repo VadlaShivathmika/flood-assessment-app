@@ -8,11 +8,10 @@ import pandas as pd
 import datetime
 
 # -----------------------------
-# Initialize Earth Engine using Service Account
+# Initialize Earth Engine using Service Account from Streamlit Secrets
 # -----------------------------
 ee_service_account_info = st.secrets["ee"]["service_account"]
 
-# Initialize EE credentials
 credentials = ee.ServiceAccountCredentials.from_json_keyfile_dict(
     None, ee_service_account_info
 )
@@ -177,4 +176,3 @@ Map.addLayer(flooded_hospitals, {"color": "purple"}, "Flooded Hospitals")
 
 st.subheader("🗺️ Interactive Map")
 Map.to_streamlit(height=600)
-
