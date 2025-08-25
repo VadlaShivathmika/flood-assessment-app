@@ -10,11 +10,9 @@ import datetime
 # -----------------------------
 # Initialize Earth Engine using Service Account from Streamlit Secrets
 # -----------------------------
-ee_service_account_info = st.secrets["ee"]["service_account"]
+service_account_info = dict(st.secrets["ee"])  # Load everything under [ee] in secrets.toml
 
-credentials = ee.ServiceAccountCredentials.from_json_keyfile_dict(
-    None, ee_service_account_info
-)
+credentials = ee.ServiceAccountCredentials.from_json_keyfile_dict(service_account_info)
 ee.Initialize(credentials)
 
 # -----------------------------
