@@ -10,10 +10,13 @@ import datetime
 # -----------------------------
 # Initialize Earth Engine using Service Account from Streamlit Secrets
 # -----------------------------
-service_account_info = dict(st.secrets["ee"])  # Load everything under [ee] in secrets.toml
-
-credentials = ee.ServiceAccountCredentials.from_json_keyfile_dict(service_account_info)
-ee.Initialize(credentials)
+try:
+    service_account_info = dict(st.secrets["ee"])  # Load everything under [ee] in secrets.toml
+    credentials = ee.ServiceAccountCredentials.from_json_keyfile_dict(service_account_info)
+    ee.Initialize(credentials)
+except Exception as e:
+    st.error("❌ Earth Engine authentication failed. Check your secrets.toml.")
+    st.stop()
 
 # -----------------------------
 # Streamlit Page Config
@@ -72,7 +75,7 @@ buildings = ghsl.reduceToVectors(
     eightConnected=True, bestEffort=True, maxPixels=1e13
 )
 
-# Mock Hospitals (demo)
+# Mock Hospitals (demo dataset)
 hospitals = ee.FeatureCollection("WCMC/WDPA/current/polygons").filterBounds(aoi).limit(10)
 
 # Roads (demo TIGER dataset)
@@ -80,38 +83,42 @@ roads = ee.FeatureCollection("TIGER/2016/Roads").filterBounds(aoi).limit(50)
 
 # Function to mark flooded assets
 def mark_flooded_assets(fc, flood_mask, name, unit_cost):
-    if fc.size().getInfo() == 0:
+    try:
+        if fc.size().getInfo() == 0:
+            return fc, 0, pd.DataFrame()
+
+        flooded = fc.map(
+            lambda f: f.set('flooded',
+                flood_mask.reduceRegion(
+                    reducer=ee.Reducer.max(),
+                    geometry=f.geometry(),
+                    scale=100,
+                    maxPixels=1e13
+                ).get('flooded'))
+        )
+        flooded_only = flooded.filter(ee.Filter.eq('flooded', 1))
+        count = flooded_only.size().getInfo()
+
+        # Convert to table with estimated costs
+        coords = flooded_only.map(
+            lambda f: f.set("lon", f.geometry().centroid().coordinates().get(0))
+                      .set("lat", f.geometry().centroid().coordinates().get(1))
+                      .set("loss_inr", unit_cost)
+        ).getInfo()
+
+        rows = []
+        for f in coords['features']:
+            rows.append({
+                "Type": name,
+                "Latitude": f['properties']['lat'],
+                "Longitude": f['properties']['lon'],
+                "Estimated_Loss_INR": f['properties']['loss_inr']
+            })
+
+        return flooded_only, count, pd.DataFrame(rows)
+
+    except Exception:
         return fc, 0, pd.DataFrame()
-
-    flooded = fc.map(
-        lambda f: f.set('flooded',
-            flood_mask.reduceRegion(
-                reducer=ee.Reducer.max(),
-                geometry=f.geometry(),
-                scale=100,
-                maxPixels=1e13
-            ).get('flooded'))
-    )
-    flooded_only = flooded.filter(ee.Filter.eq('flooded', 1))
-    count = flooded_only.size().getInfo()
-
-    # Convert to table with estimated costs
-    coords = flooded_only.map(
-        lambda f: f.set("lon", f.geometry().centroid().coordinates().get(0))
-                  .set("lat", f.geometry().centroid().coordinates().get(1))
-                  .set("loss_inr", unit_cost)
-    ).getInfo()
-
-    rows = []
-    for f in coords['features']:
-        rows.append({
-            "Type": name,
-            "Latitude": f['properties']['lat'],
-            "Longitude": f['properties']['lon'],
-            "Estimated_Loss_INR": f['properties']['loss_inr']
-        })
-
-    return flooded_only, count, pd.DataFrame(rows)
 
 # Cost assumptions
 building_cost = 500000
@@ -123,7 +130,7 @@ flooded_roads, r_count, r_df = mark_flooded_assets(roads, flood_mask, "Road", ro
 flooded_hospitals, h_count, h_df = mark_flooded_assets(hospitals, flood_mask, "Hospital", hospital_cost)
 
 # Merge all results
-all_df = pd.concat([b_df, r_df, h_df], ignore_index=True)
+all_df = pd.concat([b_df, r_df, h_df], ignore_index=True) if not b_df.empty or not r_df.empty or not h_df.empty else pd.DataFrame()
 total_loss = all_df["Estimated_Loss_INR"].sum() if not all_df.empty else 0
 
 # -----------------------------
@@ -147,20 +154,21 @@ except:
 
 st.write(f"**Flooded Area:** {flood_area:.2f} sq.km")
 
-st.metric("Flooded Buildings", b_count)
-st.metric("Flooded Roads", r_count)
-st.metric("Flooded Hospitals", h_count)
-st.metric("💰 Estimated Total Loss (INR)", f"{total_loss:,}")
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("Flooded Buildings", b_count)
+col2.metric("Flooded Roads", r_count)
+col3.metric("Flooded Hospitals", h_count)
+col4.metric("💰 Estimated Total Loss (INR)", f"{total_loss:,}")
 
 # Show detailed table
 st.subheader("📑 Detailed Affected Assets")
-st.dataframe(all_df)
-
-# Download option
 if not all_df.empty:
+    st.dataframe(all_df)
     csv = all_df.to_csv(index=False).encode("utf-8")
     st.download_button("Download Report (CSV)", data=csv,
                        file_name="Flood_Damage_Report.csv", mime="text/csv")
+else:
+    st.info("No affected assets detected.")
 
 # -----------------------------
 # Map Visualization
@@ -174,3 +182,4 @@ Map.addLayer(flooded_hospitals, {"color": "purple"}, "Flooded Hospitals")
 
 st.subheader("🗺️ Interactive Map")
 Map.to_streamlit(height=600)
+
